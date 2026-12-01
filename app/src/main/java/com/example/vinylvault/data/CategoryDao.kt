@@ -23,4 +23,10 @@ interface CategoryDao {
 
     @Query("SELECT * FROM categories ORDER BY name")
     fun getAll(): Flow<List<Category>>
+
+    @Query("SELECT * FROM categories")
+    suspend fun getAllOnce(): List<Category>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(categories: List<Category>)
 }

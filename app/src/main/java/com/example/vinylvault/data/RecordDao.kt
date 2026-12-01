@@ -22,4 +22,10 @@ interface RecordDao {
 
     @Query("SELECT COUNT(*) FROM records")
     fun countAll(): Flow<Int>
+
+    @Query("SELECT * FROM records")
+    suspend fun getAllOnce(): List<VinylRecord>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(records: List<VinylRecord>)
 }

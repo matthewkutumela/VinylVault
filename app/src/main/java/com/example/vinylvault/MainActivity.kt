@@ -16,10 +16,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +84,19 @@ fun MainScaffold(onLogout: () -> Unit) {
     val records by vm.records.collectAsState()
     val categories by vm.categories.collectAsState()
     val celebration by vm.celebration.collectAsState()
+    val syncMessage by vm.syncMessage.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+
+    // Load the collection from the cloud when this screen opens
+    LaunchedEffect(Unit) { vm.syncFromCloud() }
+
+    // Show sync messages (for example when offline)
+    LaunchedEffect(syncMessage) {
+        syncMessage?.let {
+            snackbar.showSnackbar(it)
+            vm.clearSyncMessage()
+        }
+    }
 
     var tab by remember { mutableStateOf("home") }
     var showCategories by remember { mutableStateOf(false) }
@@ -96,6 +112,7 @@ fun MainScaffold(onLogout: () -> Unit) {
             collectionScreen
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
@@ -134,7 +151,7 @@ fun MainScaffold(onLogout: () -> Unit) {
                         vm = vm,
                         onCategories = { showCategories = true },
                         onAddRecord = { tab = "collection"; collectionScreen = "add" },
-                        onLogout = onLogout
+                        onLogout = { vm.clearLocalData { onLogout() } }
                     )
                 }
             } else if (tab == "collection") {

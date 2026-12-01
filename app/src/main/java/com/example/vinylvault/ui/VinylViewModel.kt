@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.vinylvault.data.AppDatabase
 import com.example.vinylvault.data.Category
 import com.example.vinylvault.data.CategoryWithCount
+import com.example.vinylvault.data.CloudSync
 import com.example.vinylvault.data.VinylRecord
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,9 +38,16 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
     private val _celebration = MutableStateFlow<List<Achievement>>(emptyList())
     val celebration: StateFlow<List<Achievement>> = _celebration
 
+    // Message about the online sync (for example "You are offline")
+    private val _syncMessage = MutableStateFlow<String?>(null)
+    val syncMessage: StateFlow<String?> = _syncMessage
+
+    // While true, new achievements are unlocked quietly (no pop-up).
+    // This is the case while the app loads data from the cloud.
+    private var silent = true
+
     init {
         viewModelScope.launch {
-            var firstCheck = true
             combine(
                 db.recordDao().getAll(),
                 db.categoryDao().getAllWithCount()
@@ -51,28 +59,63 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
             }.collect { earned ->
                 val newOnes = earned - _unlocked.value
                 if (newOnes.isNotEmpty()) {
-                    val all = _unlocked.value + newOnes
-                    prefs.edit().putStringSet("unlocked", all).apply()
-                    _unlocked.value = all
-                    // The first check only catches up silently when the app opens
-                    if (!firstCheck) {
+                    saveUnlocked(_unlocked.value + newOnes)
+                    if (!silent) {
                         _celebration.value = ALL_ACHIEVEMENTS.filter { it.id in newOnes }
                     }
                 }
-                firstCheck = false
             }
         }
+    }
+
+    private fun saveUnlocked(all: Set<String>) {
+        prefs.edit().putStringSet("unlocked", all).apply()
+        _unlocked.value = all
     }
 
     fun dismissCelebration() {
         _celebration.value = emptyList()
     }
 
+    fun clearSyncMessage() {
+        _syncMessage.value = null
+    }
+
+    // Loads the collection from the cloud (runs after login and when the app opens)
+    fun syncFromCloud() {
+        viewModelScope.launch {
+            silent = true
+            val message = CloudSync.syncFromCloud(db)
+
+            // Catch up achievements quietly from whatever is on the phone now
+            val recordList = db.recordDao().getAllOnce()
+            val categoryList = db.categoryDao().getAllOnce()
+            val goalDone = categoryList.any { c ->
+                recordList.count { it.categoryId == c.id } >= c.goal
+            }
+            saveUnlocked(_unlocked.value + earnedIds(recordList.size, goalDone))
+
+            silent = false
+            _syncMessage.value = message
+        }
+    }
+
+    // Empties the phone's copy, then calls onDone (used when logging out)
+    fun clearLocalData(onDone: () -> Unit) {
+        viewModelScope.launch {
+            silent = true
+            CloudSync.clearLocal(db)
+            saveUnlocked(emptySet())
+            onDone()
+        }
+    }
+
     // onResult gets null on success, or an error message
     fun addCategory(name: String, goal: Int, onResult: (String?) -> Unit) {
         viewModelScope.launch {
             try {
-                db.categoryDao().insert(Category(name = name, goal = goal))
+                val id = db.categoryDao().insert(Category(name = name, goal = goal))
+                CloudSync.saveCategory(Category(id = id.toInt(), name = name, goal = goal))
                 onResult(null)
             } catch (e: SQLiteConstraintException) {
                 onResult("A category with that name already exists.")
@@ -83,7 +126,9 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
     fun updateCategory(id: Int, name: String, goal: Int, onResult: (String?) -> Unit) {
         viewModelScope.launch {
             try {
-                db.categoryDao().update(Category(id = id, name = name, goal = goal))
+                val category = Category(id = id, name = name, goal = goal)
+                db.categoryDao().update(category)
+                CloudSync.saveCategory(category)
                 onResult(null)
             } catch (e: SQLiteConstraintException) {
                 onResult("A category with that name already exists.")
@@ -98,13 +143,15 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             db.categoryDao().delete(Category(id = c.id, name = c.name, goal = c.goal))
+            CloudSync.deleteCategory(c.id)
             onResult(null)
         }
     }
 
     fun addRecord(record: VinylRecord, onDone: () -> Unit) {
         viewModelScope.launch {
-            db.recordDao().insert(record)
+            val id = db.recordDao().insert(record)
+            CloudSync.saveRecord(record.copy(id = id.toInt()))
             onDone()
         }
     }
@@ -112,6 +159,7 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
     fun updateRecord(record: VinylRecord, onDone: () -> Unit) {
         viewModelScope.launch {
             db.recordDao().update(record)
+            CloudSync.saveRecord(record)
             onDone()
         }
     }
@@ -119,6 +167,7 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteRecord(record: VinylRecord, onDone: () -> Unit) {
         viewModelScope.launch {
             db.recordDao().delete(record)
+            CloudSync.deleteRecord(record.id)
             record.photoPath?.let { java.io.File(it).delete() }
             onDone()
         }

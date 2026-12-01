@@ -62,5 +62,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation(libs.play.services.code.scanner)
+    implementation(libs.firebase.firestore)
 
 }
