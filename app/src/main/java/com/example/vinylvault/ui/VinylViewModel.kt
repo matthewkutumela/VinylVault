@@ -16,9 +16,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 class VinylViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
+    private val photosDir = File(app.filesDir, "photos")
     private val prefs =
         app.getSharedPreferences("vinylvault_achievements", Context.MODE_PRIVATE)
 
@@ -85,7 +87,7 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
     fun syncFromCloud() {
         viewModelScope.launch {
             silent = true
-            val message = CloudSync.syncFromCloud(db)
+            val message = CloudSync.syncFromCloud(db, photosDir)
 
             // Catch up achievements quietly from whatever is on the phone now
             val recordList = db.recordDao().getAllOnce()
@@ -104,7 +106,7 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
     fun clearLocalData(onDone: () -> Unit) {
         viewModelScope.launch {
             silent = true
-            CloudSync.clearLocal(db)
+            CloudSync.clearLocal(db, photosDir)
             saveUnlocked(emptySet())
             onDone()
         }
@@ -151,15 +153,27 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
     fun addRecord(record: VinylRecord, onDone: () -> Unit) {
         viewModelScope.launch {
             val id = db.recordDao().insert(record)
-            CloudSync.saveRecord(record.copy(id = id.toInt()))
+            val saved = record.copy(id = id.toInt())
+            CloudSync.saveRecord(saved)
+            saved.photoPath?.let { CloudSync.savePhoto(saved.id, it) }
             onDone()
         }
     }
 
     fun updateRecord(record: VinylRecord, onDone: () -> Unit) {
         viewModelScope.launch {
+            val oldPath = records.value.firstOrNull { it.id == record.id }?.photoPath
+            val newPath = record.photoPath
+
             db.recordDao().update(record)
             CloudSync.saveRecord(record)
+
+            // The photo was added, replaced or removed
+            if (newPath != oldPath) {
+                if (newPath != null) CloudSync.savePhoto(record.id, newPath)
+                else CloudSync.deletePhoto(record.id)
+                oldPath?.let { File(it).delete() }
+            }
             onDone()
         }
     }
@@ -168,7 +182,7 @@ class VinylViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             db.recordDao().delete(record)
             CloudSync.deleteRecord(record.id)
-            record.photoPath?.let { java.io.File(it).delete() }
+            record.photoPath?.let { File(it).delete() }
             onDone()
         }
     }
